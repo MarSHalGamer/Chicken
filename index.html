@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>الدجاجة 3D 🐔🥚</title>
+<style>
+  * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; overflow: hidden; background: #0d1117;
+    font-family: 'Segoe UI', Tahoma, Arial, sans-serif; color: #fff;
+  }
+  #hud {
+    position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 18px; flex-wrap: wrap; justify-content: center;
+    font-size: 17px; font-weight: bold; z-index: 10;
+    background: rgba(0,0,0,0.5); padding: 8px 22px; border-radius: 30px;
+    backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.15);
+    pointer-events: none;
+  }
+  #hud span { display: flex; align-items: center; gap: 6px; }
+  #controls {
+    position: fixed; bottom: 24px; left: 0; right: 0;
+    display: flex; justify-content: center; gap: 14px; z-index: 10;
+  }
+  .btn {
+    background: linear-gradient(180deg, #ffb347, #f08c00);
+    color: #1a1a1a; border: none; border-radius: 16px;
+    padding: 16px 34px; font-size: 22px; font-weight: bold; cursor: pointer;
+    box-shadow: 0 6px 0 #b35c00, 0 8px 20px rgba(0,0,0,0.5);
+    transition: transform 0.08s; touch-action: manipulation;
+  }
+  .btn:active { transform: translateY(4px); box-shadow: 0 2px 0 #b35c00; }
+  #loading {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; background: #0d1117;
+    z-index: 100; transition: opacity 0.5s; font-size: 20px;
+  }
+  #loading.hide { opacity: 0; pointer-events: none; }
+  .spinner {
+    width: 50px; height: 50px; border: 5px solid rgba(255,255,255,0.2);
+    border-top-color: #ffd54f; border-radius: 50%;
+    animation: spin 1s linear infinite; margin-bottom: 16px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+
+<div id="hud">
+  <span>🥚 <b id="score">0</b></span>
+  <span>❤️ <b id="lives">3</b></span>
+  <span>🏆 <b id="level">1</b></span>
+</div>
+
+<div id="controls">
+  <button class="btn" id="btnLeft">⬅️</button>
+  <button class="btn" id="btnRight">➡️</button>
+</div>
+
+<div id="loading">
+  <div class="spinner"></div>
+  <div>جاري تحميل الدجاجة 3D... 🐔</div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+// ============================================================
+//  إعداد المشهد الأساسي
+// ============================================================
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 15, 35);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 5.5, 9);
+camera.lookAt(0, 1, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// إضاءة
+const hemiLight = new THREE.HemisphereLight(0xffffff, 0x8d6e63, 1.2);
+scene.add(hemiLight);
+
+const dirLight = new THREE.DirectionalLight(0xfff3e0, 2.5);
+dirLight.position.set(5, 12, 6);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(1024, 1024);
+dirLight.shadow.camera.left = -10;
+dirLight.shadow.camera.right = 10;
+dirLight.shadow.camera.top = 10;
+dirLight.shadow.camera.bottom = -10;
+scene.add(dirLight);
+
+// أرضية
+const groundGeo = new THREE.PlaneGeometry(30, 30);
+const groundMat = new THREE.MeshStandardMaterial({ color: 0x7cb342, roughness: 0.9 });
+const ground = new THREE.Mesh(groundGeo, groundMat);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// ============================================================
+//  متغيرات اللعبة
+// ============================================================
+let score = 0, lives = 3, level = 1;
+let gameOver = false;
+const clock = new THREE.Clock();
+
+const chicken = {
+  group: new THREE.Group(),
+  x: 0,
+  speed: 5,
+  mixer: null,
+  walkAction: null,
+  loaded: false
+};
+scene.add(chicken.group);
+
+// البيض
+const eggs = [];
+const eggGeo = new THREE.SphereGeometry(0.25, 16, 16);
+const eggMat = new THREE.MeshStandardMaterial({ color: 0xfff8dc, roughness: 0.6 });
+const goldenMat = new THREE.MeshStandardMaterial({
+  color: 0xffd700, emissive: 0xff8f00, emissiveIntensity: 0.4, roughness: 0.3
+});
+
+function spawnEgg() {
+  const isGolden = Math.random() < 0.1;
+  const mesh = new THREE.Mesh(eggGeo, isGolden ? goldenMat : eggMat);
+  mesh.scale.y = 1.3;
+  mesh.castShadow = true;
+  mesh.position.set(
+    (Math.random() - 0.5) * 10,
+    7,
+    (Math.random() - 0.5) * 4
+  );
+  mesh.userData = {
+    golden: isGolden,
+    speed: 2.2 + Math.random() * 1.5 + level * 0.15
+  };
+  scene.add(mesh);
+  eggs.push(mesh);
+}
+
+// ============================================================
+//  تحميل موديل الدجاجة 3D
+// ============================================================
+const loader = new GLTFLoader();
+loader.load(
+  './chicken.glb',
+  (gltf) => {
+    const model = gltf.scene;
+    model.scale.set(0.8, 0.8, 0.8);
+    model.traverse((child) => {
+      if (child.isMesh) {
+        child.castShadow = true;
+        child.receiveShadow = true;
+      }
+    });
+    chicken.group.add(model);
+    chicken.group.position.set(0, 0, 0);
+
+    // تشغيل أنيميشن المشي إن وجد
+    if (gltf.animations.length > 0) {
+      chicken.mixer = new THREE.AnimationMixer(model);
+      const walkClip = THREE.AnimationClip.findByName(gltf.animations, 'Walk') || gltf.animations[0];
+      if (walkClip) {
+        chicken.walkAction = chicken.mixer.clipAction(walkClip);
+        chicken.walkAction.play();
+        chicken.walkAction.paused = true; // نحركه فقط وقت الحركة
+      }
+    }
+    chicken.loaded = true;
+    document.getElementById('loading').classList.add('hide');
+  },
+  undefined,
+  (error) => {
+    console.error('فشل تحميل الموديل:', error);
+    document.getElementById('loading').innerHTML =
+      '❌ تعذر تحميل الموديل.<br>تأكد من وجود ملف chicken.glb بنفس المجلد.';
+  }
+);
+
+// ============================================================
+//  التحكم
+// ============================================================
+const keys = {};
+addEventListener('keydown', (e) => { keys[e.key] = true; });
+addEventListener('keyup', (e) => { keys[e.key] = false; });
+
+function bindHold(btn, key) {
+  const down = (e) => { e.preventDefault(); keys[key] = true; };
+  const up = (e) => { e.preventDefault(); keys[key] = false; };
+  btn.addEventListener('mousedown', down);
+  btn.addEventListener('mouseup', up);
+  btn.addEventListener('mouseleave', up);
+  btn.addEventListener('touchstart', down, { passive: false });
+  btn.addEventListener('touchend', up, { passive: false });
+}
+bindHold(document.getElementById('btnLeft'), 'ArrowLeft');
+bindHold(document.getElementById('btnRight'), 'ArrowRight');
+
+// ============================================================
+//  حلقة اللعبة
+// ============================================================
+function update() {
+  if (gameOver) return;
+  const dt = Math.min(clock.getDelta(), 0.1);
+
+  // حركة الدجاجة
+  const moveLeft = keys['ArrowLeft'] || keys['a'] || keys['A'];
+  const moveRight = keys['ArrowRight'] || keys['d'] || keys['D'];
+  let moving = false;
+
+  if (moveLeft) { chicken.group.position.x -= chicken.speed * dt; moving = true; }
+  if (moveRight) { chicken.group.position.x += chicken.speed * dt; moving = true; }
+
+  // تحديد الحدود
+  chicken.group.position.x = THREE.MathUtils.clamp(chicken.group.position.x, -5, 5);
+
+  // تدوير الدجاجة حسب اتجاه الحركة
+  if (moveLeft) chicken.group.rotation.y = THREE.MathUtils.lerp(chicken.group.rotation.y, Math.PI, 0.15);
+  else if (moveRight) chicken.group.rotation.y = THREE.MathUtils.lerp(chicken.group.rotation.y, 0, 0.15);
+
+  // تشغيل/إيقاف أنيميشن المشي
+  if (chicken.walkAction) {
+    chicken.walkAction.paused = !moving;
+  }
+
+  // تحديث الأنيميشن
+  if (chicken.mixer) chicken.mixer.update(dt);
+
+  // توليد البيض
+  if (Math.random() < 0.02 + level * 0.002) spawnEgg();
+
+  // تحديث البيض
+  for (let i = eggs.length - 1; i >= 0; i--) {
+    const egg = eggs[i];
+    egg.position.y -= egg.userData.speed * dt;
+    egg.rotation.x += dt * 2;
+
+    // التقاط
+    if (
+      egg.position.y < 1.2 &&
+      Math.abs(egg.position.x - chicken.group.position.x) < 0.9 &&
+      Math.abs(egg.position.z - chicken.group.position.z) < 1.2
+    ) {
+      if (egg.userData.golden) { score += 3; } else { score += 1; }
+      scene.remove(egg);
+      eggs.splice(i, 1);
+      updateHUD();
+      continue;
+    }
+
+    // سقوط
+    if (egg.position.y < -1) {
+      scene.remove(egg);
+      eggs.splice(i, 1);
+      lives--;
+      updateHUD();
+      if (lives <= 0) gameOver = true;
+    }
+  }
+
+  // رفع المستوى
+  if (score > 0 && score % 15 === 0 && level < Math.floor(score / 15) + 1) {
+    level = Math.floor(score / 15) + 1;
+    chicken.speed = 5 + level * 0.4;
+    updateHUD();
+  }
+
+  // تحديث الكاميرا لتتبع الدجاجة
+  camera.position.x = THREE.MathUtils.lerp(camera.position.x, chicken.group.position.x * 0.5, 0.05);
+  camera.lookAt(chicken.group.position.x * 0.3, 1.5, 0);
+}
+
+function updateHUD() {
+  document.getElementById('score').textContent = score;
+  document.getElementById('lives').textContent = lives;
+  document.getElementById('level').textContent = level;
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  update();
+  renderer.render(scene, camera);
+}
+animate();
+
+// ============================================================
+//  التعامل مع تغيير حجم الشاشة
+// ============================================================
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
